@@ -1,0 +1,517 @@
+// Prisma Schema - Plataforma RWA Tokenization
+// Base de datos: PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USUARIOS Y AUTENTICACION
+// ============================================
+
+enum UserRole {
+  INVESTOR        // Inversor minorista o calificado
+  ASSET_OWNER     // Propietario de activos
+  ADMINISTRATOR   // Administrador/fiduciario de proyecto
+  COMPLIANCE      // Oficial de compliance
+  PLATFORM_ADMIN  // Admin de la plataforma
+}
+
+enum KycStatus {
+  PENDING
+  IN_PROGRESS
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum KycLevel {
+  NONE
+  BASIC           // Nivel 1: Documento + selfie
+  ADVANCED        // Nivel 2: Proof of funds + domicilio
+  INSTITUTIONAL   // Nivel 3: Documentacion corporativa
+}
+
+model User {
+  id                String    @id @default(cuid())
+  clerkId           String?   @unique  // External auth provider ID
+  email             String    @unique
+  firstName         String
+  lastName          String
+  phone             String?
+  dateOfBirth       DateTime?
+  nationality       String?   // ISO 3166-1 alpha-2
+  taxId             String?   // CUIT/CUIL (Argentina), CPF (Brasil), etc.
+  role              UserRole  @default(INVESTOR)
+  walletAddress     String?   @unique  // Blockchain wallet address
+  custodialWallet   String?   // Platform-managed wallet
+  avatarUrl         String?
+  isActive          Boolean   @default(true)
+  emailVerified     Boolean   @default(false)
+  twoFactorEnabled  Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  lastLoginAt       DateTime?
+
+  // Relations
+  kycVerification   KycVerification?
+  ownedProjects     Project[]        @relation("ProjectOwner")
+  managedProjects   Project[]        @relation("ProjectAdmin")
+  investments       Investment[]
+  orders            MarketOrder[]
+  dividendClaims    DividendClaim[]
+  notifications     Notification[]
+  auditLogs         AuditLog[]       @relation("AuditActor")
+  documents         UserDocument[]
+
+  @@index([email])
+  @@index([walletAddress])
+  @@index([role])
+}
+
+model KycVerification {
+  id                String    @id @default(cuid())
+  userId            String    @unique
+  status            KycStatus @default(PENDING)
+  level             KycLevel  @default(NONE)
+  provider          String    @default("sumsub") // KYC provider
+  externalId        String?   // Provider's verification ID
+  documentType      String?   // DNI, PASSPORT, etc.
+  documentNumber    String?
+  documentCountry   String?
+  isPep             Boolean   @default(false) // Politically Exposed Person
+  riskScore         Int?      // 0-100
+  rejectionReason   String?
+  verifiedAt        DateTime?
+  expiresAt         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user              User      @relation(fields: [userId], references: [id])
+
+  @@index([status])
+}
+
+model UserDocument {
+  id          String   @id @default(cuid())
+  userId      String
+  type        String   // ID_FRONT, ID_BACK, SELFIE, PROOF_OF_FUNDS, PROOF_OF_ADDRESS
+  fileName    String
+  fileUrl     String   // S3 URL
+  fileSize    Int
+  mimeType    String
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+}
+
+// ============================================
+// PROYECTOS Y ACTIVOS
+// ============================================
+
+enum ProjectStatus {
+  DRAFT             // Borrador, en edicion
+  UNDER_REVIEW      // Enviado para revision
+  APPROVED          // Aprobado, pendiente de lanzamiento
+  ACTIVE            // Activo, aceptando inversiones
+  FUNDED            // Completamente fondeado
+  IN_PROGRESS       // Proyecto en ejecucion (construccion, etc.)
+  DISTRIBUTING      // Distribuyendo rendimientos
+  COMPLETED         // Proyecto finalizado
+  CANCELLED         // Cancelado
+}
+
+enum AssetType {
+  REAL_ESTATE       // Inmobiliario
+  COMMERCIAL_RE     // Inmobiliario comercial
+  COMPANY_EQUITY    // Participacion en empresa
+  DEBT_INSTRUMENT   // Instrumento de deuda
+  SPORTS_RIGHTS     // Derechos deportivos
+  INFRASTRUCTURE    // Infraestructura
+  AGRICULTURE       // Agroindustria
+  OTHER
+}
+
+enum EconomicRightType {
+  SALE_PARTICIPATION    // Participacion en venta futura
+  RENTAL_INCOME         // Ingresos por alquiler
+  FIXED_YIELD           // Rentabilidad fija
+  PROFIT_SHARING        // Participacion en ganancias
+  REVENUE_SHARING       // Participacion en ingresos
+  HYBRID                // Combinacion
+}
+
+model Project {
+  id                  String             @id @default(cuid())
+  ownerId             String
+  administratorId     String?
+  name                String
+  slug                String             @unique
+  description         String
+  shortDescription    String?
+  status              ProjectStatus      @default(DRAFT)
+  assetType           AssetType
+  economicRightType   EconomicRightType
+  jurisdiction        String             // Pais del activo
+
+  // Financials
+  targetAmount        Decimal            @db.Decimal(18, 2)  // Monto objetivo en USD
+  minimumInvestment   Decimal            @db.Decimal(18, 2)  // Inversion minima
+  raisedAmount        Decimal            @default(0) @db.Decimal(18, 2)
+  expectedYield       Decimal?           @db.Decimal(5, 2)   // Rendimiento esperado %
+  distributionFreq    String?            // MONTHLY, QUARTERLY, ON_SALE
+  projectDuration     Int?               // Duracion en meses
+
+  // Legal structure
+  legalEntityName     String?            // Nombre del fideicomiso/SPV
+  legalEntityType     String?            // FIDEICOMISO, SPV, TRUST
+  legalEntityId       String?            // Numero de registro
+  trusteeInfo         String?
+
+  // Asset details
+  assetLocation       String?
+  assetDescription    String?            @db.Text
+  assetValuation      Decimal?           @db.Decimal(18, 2)
+
+  // Token info
+  tokenSymbol         String?
+  tokenMaxSupply      Decimal?           @db.Decimal(18, 0)
+  tokenPrice          Decimal?           @db.Decimal(18, 6)  // Precio por token en USD
+  tokenContractAddr   String?            // Blockchain contract address
+  tokenChain          String?            @default("polygon")
+
+  // Content
+  whitepaperUrl       String?
+  whitepaperIpfsHash  String?
+  coverImageUrl       String?
+  galleryImages       String[]           // Array de URLs
+  videoUrl            String?
+
+  // Dates
+  launchDate          DateTime?
+  fundingDeadline     DateTime?
+  projectStartDate    DateTime?
+  projectEndDate      DateTime?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  // Relations
+  owner               User               @relation("ProjectOwner", fields: [ownerId], references: [id])
+  administrator       User?              @relation("ProjectAdmin", fields: [administratorId], references: [id])
+  documents           ProjectDocument[]
+  investments         Investment[]
+  token               Token?
+  dividends           DividendRound[]
+  orders              MarketOrder[]
+  updates             ProjectUpdate[]
+  financialReports    FinancialReport[]
+
+  @@index([status])
+  @@index([assetType])
+  @@index([ownerId])
+  @@index([slug])
+}
+
+model ProjectDocument {
+  id            String   @id @default(cuid())
+  projectId     String
+  type          String   // WHITEPAPER, LEGAL_STRUCTURE, APPRAISAL, TITLE_DEED, BALANCE, PERMIT
+  name          String
+  fileUrl       String
+  ipfsHash      String?  // For on-chain reference
+  fileSize      Int
+  isPublic      Boolean  @default(false) // Visible to all or only investors
+  createdAt     DateTime @default(now())
+
+  project       Project  @relation(fields: [projectId], references: [id])
+
+  @@index([projectId])
+}
+
+model ProjectUpdate {
+  id          String   @id @default(cuid())
+  projectId   String
+  title       String
+  content     String   @db.Text
+  authorId    String
+  isPublic    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  project     Project  @relation(fields: [projectId], references: [id])
+
+  @@index([projectId])
+}
+
+// ============================================
+// TOKENS Y BLOCKCHAIN
+// ============================================
+
+model Token {
+  id                String   @id @default(cuid())
+  projectId         String   @unique
+  contractAddress   String   @unique
+  chain             String   @default("polygon")
+  name              String
+  symbol            String
+  maxSupply         Decimal  @db.Decimal(18, 0)
+  currentSupply     Decimal  @default(0) @db.Decimal(18, 0)
+  priceUsd          Decimal  @db.Decimal(18, 6)
+  deployedAt        DateTime
+  deployTxHash      String
+  factoryAddress    String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  project           Project  @relation(fields: [projectId], references: [id])
+
+  @@index([contractAddress])
+  @@index([symbol])
+}
+
+// ============================================
+// INVERSIONES Y PAGOS
+// ============================================
+
+enum InvestmentStatus {
+  PENDING_PAYMENT
+  PAYMENT_RECEIVED
+  TOKENS_MINTED
+  COMPLETED
+  REFUNDED
+  FAILED
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  CREDIT_CARD
+  MERCADOPAGO
+  STABLECOIN      // USDC/USDT directo
+  CRYPTO_WALLET
+}
+
+model Investment {
+  id              String           @id @default(cuid())
+  userId          String
+  projectId       String
+  amount          Decimal          @db.Decimal(18, 2)  // Monto invertido en USD
+  tokenAmount     Decimal          @db.Decimal(18, 0)  // Cantidad de tokens
+  pricePerToken   Decimal          @db.Decimal(18, 6)
+  status          InvestmentStatus @default(PENDING_PAYMENT)
+  paymentMethod   PaymentMethod
+  paymentId       String?          // External payment reference
+  txHash          String?          // Blockchain transaction hash
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  completedAt     DateTime?
+
+  user            User             @relation(fields: [userId], references: [id])
+  project         Project          @relation(fields: [projectId], references: [id])
+  payment         Payment?
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([status])
+}
+
+model Payment {
+  id              String        @id @default(cuid())
+  investmentId    String        @unique
+  externalId      String?       // MercadoPago/Stripe payment ID
+  provider        String        // MERCADOPAGO, STRIPE, DIRECT_CRYPTO
+  amount          Decimal       @db.Decimal(18, 2)
+  currency        String        // ARS, USD, BRL, USDC
+  status          String        // PENDING, APPROVED, REJECTED, REFUNDED
+  metadata        Json?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  investment      Investment    @relation(fields: [investmentId], references: [id])
+
+  @@index([externalId])
+}
+
+// ============================================
+// DIVIDENDOS Y RENDIMIENTOS
+// ============================================
+
+model DividendRound {
+  id                String          @id @default(cuid())
+  projectId         String
+  roundNumber       Int
+  totalAmount       Decimal         @db.Decimal(18, 2)  // Monto total a distribuir
+  claimedAmount     Decimal         @default(0) @db.Decimal(18, 2)
+  paymentToken      String          @default("USDC")
+  distributionType  String          // PERIODIC, EVENT_BASED
+  description       String          // "Alquiler Enero 2025", "Venta Depto 3B"
+  snapshotDate      DateTime        // Fecha del snapshot de balances
+  txHash            String?         // Blockchain transaction hash
+  distributionId    Int?            // On-chain distribution ID
+  isActive          Boolean         @default(true)
+  expiresAt         DateTime?
+  createdAt         DateTime        @default(now())
+
+  project           Project         @relation(fields: [projectId], references: [id])
+  claims            DividendClaim[]
+
+  @@unique([projectId, roundNumber])
+  @@index([projectId])
+}
+
+model DividendClaim {
+  id                String        @id @default(cuid())
+  dividendRoundId   String
+  userId            String
+  amount            Decimal       @db.Decimal(18, 2)
+  tokenBalance      Decimal       @db.Decimal(18, 0)  // Balance at snapshot
+  txHash            String?
+  claimedAt         DateTime?
+  createdAt         DateTime      @default(now())
+
+  dividendRound     DividendRound @relation(fields: [dividendRoundId], references: [id])
+  user              User          @relation(fields: [userId], references: [id])
+
+  @@unique([dividendRoundId, userId])
+  @@index([userId])
+}
+
+// ============================================
+// MERCADO SECUNDARIO
+// ============================================
+
+enum OrderType {
+  BUY
+  SELL
+}
+
+enum OrderStatus {
+  ACTIVE
+  PARTIALLY_FILLED
+  FILLED
+  CANCELLED
+  EXPIRED
+}
+
+model MarketOrder {
+  id              String      @id @default(cuid())
+  userId          String
+  projectId       String
+  orderType       OrderType
+  tokenAmount     Decimal     @db.Decimal(18, 0)
+  filledAmount    Decimal     @default(0) @db.Decimal(18, 0)
+  pricePerToken   Decimal     @db.Decimal(18, 6)
+  status          OrderStatus @default(ACTIVE)
+  onChainOrderId  Int?        // Marketplace contract order ID
+  txHash          String?
+  expiresAt       DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  user            User        @relation(fields: [userId], references: [id])
+  project         Project     @relation(fields: [projectId], references: [id])
+  trades          Trade[]
+
+  @@index([projectId, status])
+  @@index([userId])
+}
+
+model Trade {
+  id            String      @id @default(cuid())
+  orderId       String
+  buyerId       String
+  sellerId      String
+  tokenAmount   Decimal     @db.Decimal(18, 0)
+  pricePerToken Decimal     @db.Decimal(18, 6)
+  totalAmount   Decimal     @db.Decimal(18, 2)
+  fee           Decimal     @db.Decimal(18, 2)
+  txHash        String?
+  executedAt    DateTime    @default(now())
+
+  order         MarketOrder @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@index([buyerId])
+  @@index([sellerId])
+}
+
+// ============================================
+// REPORTES FINANCIEROS
+// ============================================
+
+model FinancialReport {
+  id          String   @id @default(cuid())
+  projectId   String
+  period      String   // "2025-01", "2025-Q1", "2025"
+  type        String   // MONTHLY, QUARTERLY, ANNUAL
+  revenue     Decimal  @db.Decimal(18, 2)
+  expenses    Decimal  @db.Decimal(18, 2)
+  netIncome   Decimal  @db.Decimal(18, 2)
+  reportUrl   String?  // PDF/document URL
+  ipfsHash    String?
+  notes       String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  project     Project  @relation(fields: [projectId], references: [id])
+
+  @@unique([projectId, period])
+  @@index([projectId])
+}
+
+// ============================================
+// NOTIFICACIONES
+// ============================================
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String   // INVESTMENT_CONFIRMED, DIVIDEND_AVAILABLE, PROJECT_UPDATE, KYC_STATUS, ORDER_FILLED
+  title     String
+  message   String
+  data      Json?    // Additional metadata
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@index([userId, read])
+}
+
+// ============================================
+// AUDITORIA
+// ============================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String   // CREATE_PROJECT, APPROVE_PROJECT, MINT_TOKENS, DISTRIBUTE_DIVIDENDS, etc.
+  entity     String   // User, Project, Token, Investment, etc.
+  entityId   String
+  details    Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  actor      User?    @relation("AuditActor", fields: [actorId], references: [id])
+
+  @@index([entity, entityId])
+  @@index([actorId])
+  @@index([createdAt])
+}
+
+// ============================================
+// CONFIGURACION DE PLATAFORMA
+// ============================================
+
+model PlatformConfig {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  type      String   @default("string") // string, number, boolean, json
+  updatedAt DateTime @updatedAt
+}
